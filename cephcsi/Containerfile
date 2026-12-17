@@ -1,0 +1,59 @@
+# Ceph-CSI for x86-64-v2 CPUs: upstream's build (deploy/cephcsi/image/Dockerfile) on Ubuntu,
+# with the Ceph client libraries from download.ceph.com and GOAMD64=v1.
+# Build with scripts/build.sh cephcsi.
+ARG UBUNTU_IMAGE
+ARG CEPHCSI_GOLANG_VERSION
+
+FROM docker.io/library/golang:${CEPHCSI_GOLANG_VERSION} AS go
+
+FROM ${UBUNTU_IMAGE} AS ceph-base
+ARG UBUNTU_CODENAME
+ARG CEPH_VERSION
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive
+# uid 167 like the official images, created before the packages would create 64045
+RUN groupadd --system --gid 167 ceph \
+ && useradd --system --uid 167 --gid 167 --home-dir /var/lib/ceph --no-create-home --shell /usr/sbin/nologin ceph
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY keys/ceph-release.asc /etc/apt/keyrings/ceph.asc
+RUN printf 'Types: deb\nURIs: https://download.ceph.com/debian-%s\nSuites: %s\nComponents: main\nSigned-By: /etc/apt/keyrings/ceph.asc\n' \
+      "${CEPH_VERSION:?}" "${UBUNTU_CODENAME:?}" > /etc/apt/sources.list.d/ceph.sources \
+ && printf 'Package: *\nPin: origin download.ceph.com\nPin-Priority: 1001\n' > /etc/apt/preferences.d/ceph
+
+FROM ceph-base AS builder
+ARG CEPHCSI_VERSION
+ARG CEPHCSI_COMMIT
+ARG CEPHCSI_GO_CEPH_TAG
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      gcc libc6-dev make git librados-dev librbd-dev libcephfs-dev && rm -rf /var/lib/apt/lists/*
+COPY --from=go /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:$PATH GOPATH=/go CGO_ENABLED=1 GOAMD64=v1 GOTOOLCHAIN=local
+RUN git clone --quiet --depth 1 --branch "${CEPHCSI_VERSION}" https://github.com/ceph/ceph-csi /src \
+ && [ "$(git -C /src rev-parse HEAD)" = "${CEPHCSI_COMMIT}" ] \
+ && make -C /src cephcsi CEPH_VERSION="${CEPHCSI_GO_CEPH_TAG}" GIT_COMMIT="${CEPHCSI_COMMIT}"
+
+FROM ceph-base
+ARG UBUNTU_IMAGE
+ARG CEPH_VERSION
+ARG UBUNTU_CODENAME
+ARG CEPHCSI_VERSION
+ARG SOURCE_URL
+ARG SOURCE_REVISION
+LABEL description="Ceph-CSI Plugin" ceph.version="${CEPH_VERSION}" \
+      org.opencontainers.image.title="cephcsi (x86-64-v2)" \
+      org.opencontainers.image.description="Unofficial Ceph-CSI ${CEPHCSI_VERSION} for x86-64-v2 CPUs, Ceph ${CEPH_VERSION} libraries, Ubuntu ${UBUNTU_CODENAME}" \
+      org.opencontainers.image.version="${CEPHCSI_VERSION}" \
+      org.opencontainers.image.source="${SOURCE_URL}" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}" \
+      org.opencontainers.image.licenses="Apache-2.0"
+# packages.txt is generated from upstream's final stage (scripts/gen-packages.py)
+COPY cephcsi/packages.txt /tmp/packages.txt
+RUN apt-get update && apt-get dist-upgrade -y --no-install-recommends \
+ && apt-get install -y --no-install-recommends $(sed 's/#.*//' /tmp/packages.txt) \
+ && apt-get clean && rm -rf /tmp/packages.txt /var/lib/apt/lists/* /var/cache/apt/* /var/log/apt/* /var/log/dpkg.log
+COPY --from=builder /src/_output/cephcsi /usr/local/bin/cephcsi
+# Checks: Ceph packages exactly at CEPH_VERSION, all libraries found.
+RUN ! dpkg-query -W -f='${source:Package} ${Version}\n' \
+      | awk -v w="${CEPH_VERSION}-1${UBUNTU_CODENAME}" '$1=="ceph" && $2!=w' | grep . \
+ && ldd /usr/local/bin/cephcsi > /tmp/ldd && ! grep 'not found' /tmp/ldd && rm /tmp/ldd
+ENTRYPOINT ["/usr/local/bin/cephcsi"]
