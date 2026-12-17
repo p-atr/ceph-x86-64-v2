@@ -1,0 +1,52 @@
+name: upstream-watch
+
+on:
+  schedule:
+    - cron: "41 5 * * *"   # daily
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write        # push the update branch
+      pull-requests: write   # open the pull request
+      actions: write         # start the build workflow on the branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: look for new Ceph / Ceph-CSI releases
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ENGINE: docker
+        run: |
+          scripts/check-upstream.sh
+          if [ -f pr-title.txt ]; then echo "title=$(cat pr-title.txt)" >> "$GITHUB_OUTPUT"; fi
+
+      - name: open or update pull request
+        id: pr
+        if: steps.check.outputs.title != ''
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          branch: auto/upstream-update
+          delete-branch: true
+          commit-message: ${{ steps.check.outputs.title }}
+          title: ${{ steps.check.outputs.title }}
+          body-path: pr-notes.md
+          add-paths: |
+            versions.env
+            upstream/**
+            ceph/packages.txt
+            cephcsi/packages.txt
+
+      # Pull requests opened with GITHUB_TOKEN do not trigger workflows by themselves,
+      # so start the build (build + v2 tests + parity, no publishing) on the branch.
+      - name: build and test the update
+        if: steps.pr.outputs.pull-request-operation == 'created' || steps.pr.outputs.pull-request-operation == 'updated'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build.yml --ref auto/upstream-update
