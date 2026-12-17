@@ -1,0 +1,69 @@
+# Explained differences to the official images; scripts/parity.py fails on any other.
+# Format: <ceph|cephcsi|all> <category> <name>  # reason
+#   missing-command <path> | missing-mgr-module <dir> | missing-package <EL package, all its commands>
+# Commands our image has at another path (/usr/bin/udevadm vs /usr/sbin/udevadm) are not
+# differences: Ceph calls them by name. Nothing in Ceph runs the commands below unless the
+# reason says so.
+
+# Not available on Ubuntu 24.04
+ceph  missing-package  libstoragemgmt           # not packaged by Ubuntu; needs libled (ledmon>=1.0, Ubuntu has 0.97). Without it: `ceph orch device ident-on/fault-on` (disk LEDs) fails and device_enhanced_scan (off by default) returns no extra details. Decided not to build from source.
+ceph  missing-package  python3-libstoragemgmt   # see libstoragemgmt
+ceph  missing-package  flexiblas-netlib         # Red Hat BLAS switcher; Ubuntu selects BLAS via update-alternatives
+all   missing-package  epel-release             # EL repository tool (crb)
+all   missing-package  kmod                     # weak-modules: Red Hat kernel-module ABI helper; modprobe/lsmod are present
+ceph  missing-package  selinux-policy           # EL policy migration scripts; the official image deletes /etc/selinux anyway
+
+# SELinux tools. They do nothing in the official image either: it deletes /etc/selinux,
+# so selinuxenabled is false and ceph-volume skips restorecon, as in ours.
+ceph  missing-package  libselinux-utils         # see above
+ceph  missing-package  policycoreutils          # see above
+
+# Newer versions than Ubuntu 24.04 ships. Only their newest commands are missing; the
+# ones Ceph uses (lvs, vgs, lvcreate, sg_*, xfs_*) are present.
+ceph  missing-package  lvm2                     # Ubuntu 2.03.16: lvmdevices, lvmpersist, vgimportdevices, ... missing
+all   missing-package  device-mapper            # ceph: dmfilemapd, dmvdostats (newer/VDO); cephcsi: dmsetup & co. are never called, cryptsetup uses the library
+ceph  missing-package  sg3_utils                # newest sg_* commands
+all   missing-package  xfsprogs                 # xfs_property, xfs_protofile
+all   missing-package  systemd                  # systemd 256+ commands (run0, importctl, ...) and init symlinks; no init system runs in the container
+ceph  missing-package  systemd-udev             # bootctl, coredumpctl; udevadm is present in /usr/bin
+ceph  missing-package  smartmontools            # smartdnotify (Red Hat notification script); smartctl, used for device health, is present
+
+# EL dependencies that Ceph does not use. Ubuntu has packages for them; they are left
+# out on purpose.
+ceph  missing-package  kbd                      # console keyboard/font tools; containers have no console
+ceph  missing-package  openssh-server           # sshd; cephadm connects to the host's sshd, not one in the container
+ceph  missing-package  device-mapper-persistent-data  # thin_*/cache_*/era_* tools; ceph-volume creates no thin pools or dm-cache
+all   missing-package  nfs-utils                # kernel NFS server tools; Ceph's NFS service is NFS-Ganesha (userspace). Client tools (mount.nfs) are present
+all   missing-package  gssproxy                 # Kerberos helper, EL dependency of nfs-utils
+ceph  missing-package  rpcbind                  # present at /usr/sbin/rpcbind (listed only if the path check misses it)
+all   missing-package  quota                    # filesystem quota tools
+ceph  missing-package  rsyslog                  # syslog daemon; Ceph daemons log to stderr/files
+all   missing-package  libnbd                   # nbd client CLIs (nbdinfo, ...); rbd-nbd uses only the library, which is present
+ceph  missing-package  fuse3                    # fusermount3; Ubuntu's ceph-fuse uses fuse 2 (fusermount is present)
+all   missing-package  e2fsprogs                # fuse2fs only (separate Ubuntu package); mkfs.ext4 etc. are present
+all   missing-package  dbus-broker              # EL D-Bus implementation; Ubuntu uses dbus-daemon
+ceph  missing-package  dbus-daemon              # dbus-test-tool, activation helper; not used in a container
+ceph  missing-package  make                     # build tool, EL dependency of python3-devel
+ceph  missing-package  pkgconf                  # build tool
+ceph  missing-package  pkgconf-pkg-config       # build tool
+ceph  missing-package  gcc                      # Red Hat triplet names (x86_64-redhat-linux-gcc); gcc itself is present
+ceph  missing-package  cpp                      # compiler internals under a Red Hat path
+ceph  missing-package  python3-devel            # python3-config, 2to3, msgfmt.py: build-time tools
+ceph  missing-package  protobuf-compiler        # protoc: build tool
+all   missing-package  thrift                   # thrift compiler; Ceph links only the library
+
+# cephcsi only
+cephcsi  missing-package  python3               # pydoc, platform-python: Red Hat names; python3 itself is present
+cephcsi  missing-package  expat                 # xmlwf CLI; the library is present
+
+# Python command-line wrappers. The modules are installed; Debian packages do not ship
+# these wrapper scripts.
+ceph  missing-package  python3-flask            # flask-3 wrapper; module present
+ceph  missing-package  python3-jsonpatch        # jsonpatch-3 wrapper; module present
+ceph  missing-package  python3-jmespath         # jp.py wrapper; module present
+ceph  missing-package  python3-distro           # distro wrapper; module present
+ceph  missing-package  python3-cherrypy         # cherryd; module present
+ceph  missing-package  python3-cheroot          # cheroot wrapper; module present
+ceph  missing-package  python3-tempora          # calc-prorate; module present
+ceph  missing-package  python3-numpy-f2py       # f2py.numpy; numpy.f2py module present
+ceph  missing-package  python3-charset-normalizer  # normalizer CLI and module; requests falls back to chardet, nothing in Ceph imports it

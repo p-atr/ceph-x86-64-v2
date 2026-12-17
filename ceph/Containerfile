@@ -1,0 +1,143 @@
+# Drop-in replacement for quay.io/ceph/ceph that runs on x86-64-v2 CPUs: the same Ceph
+# release from Ceph's own Ubuntu packages (download.ceph.com). What Ceph does not package
+# for Ubuntu is built from the same source revisions as in the official image.
+# Build with scripts/build.sh ceph.
+ARG UBUNTU_IMAGE
+
+# base: Ubuntu + ceph user 167 + Ceph repository
+FROM ${UBUNTU_IMAGE} AS base
+ARG UBUNTU_CODENAME
+ARG CEPH_VERSION
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive
+# uid 167 like the official images (Ubuntu would use 64045): cephadm takes the uid from
+# the image, and existing /var/lib/ceph data is owned by 167. Must exist before the packages.
+RUN groupadd --system --gid 167 ceph \
+ && useradd --system --uid 167 --gid 167 --home-dir /var/lib/ceph --no-create-home --shell /usr/sbin/nologin ceph
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY keys/ceph-release.asc /etc/apt/keyrings/ceph.asc
+RUN printf 'Types: deb\nURIs: https://download.ceph.com/debian-%s\nSuites: %s\nComponents: main\nSigned-By: /etc/apt/keyrings/ceph.asc\n' \
+      "${CEPH_VERSION:?}" "${UBUNTU_CODENAME:?}" > /etc/apt/sources.list.d/ceph.sources \
+ && printf 'Package: *\nPin: origin download.ceph.com\nPin-Priority: 1001\n' > /etc/apt/preferences.d/ceph
+
+FROM base AS build-base
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git cmake make gcc g++ pkg-config python3 python3-pip python3-setuptools python3-wheel \
+ && rm -rf /var/lib/apt/lists/*
+COPY scripts/runtime-deps.sh /usr/local/bin/runtime-deps
+ENV DEB_PYTHON_INSTALL_LAYOUT=deb_system PIP_BREAK_SYSTEM_PACKAGES=1 PIP_NO_CACHE_DIR=1
+
+# parts of Ceph its Ubuntu packages lack: k8sevents, node-proxy, smb-ctl
+FROM build-base AS ceph-source
+ARG CEPH_VERSION
+ARG CEPH_COMMIT
+RUN git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch "v${CEPH_VERSION}" https://github.com/ceph/ceph /ceph \
+ && [ "$(git -C /ceph rev-parse HEAD)" = "${CEPH_COMMIT}" ] \
+ && git -C /ceph sparse-checkout set --no-cone /src/pybind/mgr/k8sevents /src/ceph-node-proxy \
+ && git -C /ceph checkout --quiet \
+ && mkdir -p /out/usr/share/ceph/mgr /out/usr/sbin /out/usr/bin \
+ && cp -a /ceph/src/pybind/mgr/k8sevents /out/usr/share/ceph/mgr/ \
+ && pip install --quiet --no-deps --no-build-isolation --root /out --prefix /usr /ceph/src/ceph-node-proxy \
+ && mv /out/usr/bin/ceph-node-proxy /out/usr/sbin/ \
+ && printf '#!/usr/bin/python3 -s\nimport sys\nfrom ceph.smb.ctl.__main__ import main\nsys.exit(main())\n' > /out/usr/bin/ceph-smb-ctl \
+ && chmod 755 /out/usr/bin/ceph-smb-ctl \
+ && apt-get update && apt-get install -y --no-install-recommends python3-grpcio && rm -rf /var/lib/apt/lists/* \
+ && pip install --quiet --no-deps --root /out --prefix /usr "grpcio-reflection==$(python3 -c 'import grpc; print(grpc.__version__)')"
+
+# NFS-Ganesha, with the FSALs and features of the official image
+FROM build-base AS ganesha
+ARG GANESHA_VERSION
+ARG GANESHA_COMMIT
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bison flex libkrb5-dev libdbus-1-dev libcap-dev libblkid-dev uuid-dev libnfsidmap-dev liburcu-dev \
+      libwbclient-dev libacl1-dev libnsl-dev libsqlite3-dev librados-dev libcephfs-dev librgw-dev \
+ && rm -rf /var/lib/apt/lists/*
+RUN git clone --quiet --depth 1 --branch "${GANESHA_VERSION}" --recurse-submodules --shallow-submodules \
+      https://github.com/nfs-ganesha/nfs-ganesha /src \
+ && [ "$(git -C /src rev-parse HEAD)" = "${GANESHA_COMMIT}" ] \
+ && off=$(printf ' -DUSE_FSAL_%s=OFF' PROXY_V4 PROXY_V3 VFS LUSTRE LIZARDFS KVSFS GPFS XFS GLUSTER NULL MEM SAUNAFS) \
+ && cmake -S /src/src -B /build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr -DSYSCONFDIR=/etc $off \
+      -DUSE_FSAL_CEPH=ON -DUSE_FSAL_RGW=ON -DUSE_RADOS_RECOV=ON -DRADOS_URLS=ON -DCEPHFS_POSIX_ACL=ON \
+      -DUSE_DBUS=ON -DUSE_MONITORING=ON -D_MSPAC_SUPPORT=ON -DUSE_NFSIDMAP=ON -DUSE_CAPS=ON -DUSE_ADMIN_TOOLS=OFF \
+      -DUSE_GUI_ADMIN_TOOLS=OFF -DUSE_LTTNG=OFF -DUSE_MAN_PAGE=OFF -DUSE_UNWIND=OFF -DUSE_SYSTEM_NTIRPC=OFF \
+ && cmake --build /build -j"$(nproc)" && DESTDIR=/out cmake --install /build \
+ && cd /src/src \
+ && for f in ganesha.conf.example:ganesha/ganesha.conf ceph.conf:ganesha/ceph.conf rgw.conf:ganesha/rgw.conf \
+             rgw_bucket.conf:ganesha/rgw_bucket.conf logrotate_ganesha:logrotate.d/ganesha; do \
+      install -D -m 644 "config_samples/${f%%:*}" "/out/etc/${f#*:}"; done \
+ && install -D -m 644 scripts/ganeshactl/org.ganesha.nfsd.conf /out/etc/dbus-1/system.d/org.ganesha.nfsd.conf \
+ && install -D -m 644 scripts/systemd/sysconfig/nfs-ganesha /out/etc/sysconfig/ganesha \
+ && install -D -m 755 scripts/nfs-ganesha-config.sh /out/usr/libexec/ganesha/nfs-ganesha-config.sh \
+ && mkdir -p /out/run/ganesha /out/var/log/ganesha /deps && runtime-deps /out > /deps/ganesha
+
+# tcmu-runner and ceph-iscsi (iSCSI gateway), pinned by commit
+FROM build-base AS tcmu-runner
+ARG TCMU_RUNNER_COMMIT
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libnl-3-dev libnl-genl-3-dev libglib2.0-dev libkmod-dev zlib1g-dev librbd-dev librados-dev \
+ && rm -rf /var/lib/apt/lists/*
+RUN git init --quiet /src && cd /src \
+ && git fetch --quiet --depth 1 https://github.com/open-iscsi/tcmu-runner "${TCMU_RUNNER_COMMIT}" && git checkout --quiet FETCH_HEAD \
+ && cmake -S /src -B /build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr \
+      -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu -DSUPPORT_SYSTEMD=ON -Dwith-glfs=false -Dwith-rbd=true \
+      -Dwith-qcow=true -Dwith-zbc=true -Dwith-fbo=true -Dwith-tcmalloc=false \
+ && cmake --build /build -j"$(nproc)" && DESTDIR=/out cmake --install /build \
+ && mkdir -p /deps && runtime-deps /out > /deps/tcmu-runner
+
+FROM build-base AS ceph-iscsi
+ARG CEPH_ISCSI_COMMIT
+RUN git init --quiet /src && cd /src \
+ && git fetch --quiet --depth 1 https://github.com/ceph/ceph-iscsi "${CEPH_ISCSI_COMMIT}" && git checkout --quiet FETCH_HEAD \
+ && pip install --quiet --no-deps --no-build-isolation --root /out --prefix /usr /src \
+ && for s in rbd-target-api rbd-target-gw; do \
+      install -D -m 644 "usr/lib/systemd/system/$s.service" "/out/usr/lib/systemd/system/$s.service"; \
+      mkdir -p "/out/var/log/$s"; done \
+ && mkdir -p /out/etc/target/alua /out/etc/target/pr /out/var/target/alua /out/var/target/pr
+
+# final image
+FROM base
+ARG UBUNTU_IMAGE
+ARG UBUNTU_CODENAME
+ARG CEPH_RELEASE
+ARG CEPH_VERSION
+ARG SOURCE_URL
+ARG SOURCE_REVISION
+LABEL ceph=True CEPH_REF="${CEPH_RELEASE}" FROM_IMAGE="${UBUNTU_IMAGE}" OSD_FLAVOR="default" \
+      org.opencontainers.image.title="ceph (x86-64-v2)" \
+      org.opencontainers.image.description="Unofficial Ceph ${CEPH_VERSION} for cephadm on x86-64-v2 CPUs, Ubuntu ${UBUNTU_CODENAME}" \
+      org.opencontainers.image.version="${CEPH_VERSION}" \
+      org.opencontainers.image.source="${SOURCE_URL}" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}" \
+      org.opencontainers.image.licenses="Apache-2.0 AND LGPL-2.1-or-later"
+
+# packages.txt is generated from the upstream Containerfile (scripts/gen-packages.py)
+COPY ceph/packages.txt /tmp/packages.txt
+COPY --from=ganesha /deps/ /tmp/deps/
+COPY --from=tcmu-runner /deps/ /tmp/deps/
+RUN apt-get update && apt-get dist-upgrade -y --no-install-recommends \
+ && apt-get install -y --no-install-recommends $(sed 's/#.*//' /tmp/packages.txt) $(cat /tmp/deps/*) \
+ && apt-get clean && rm -rf /tmp/packages.txt /tmp/deps /var/lib/apt/lists/* /var/cache/apt/* /var/log/apt/* /var/log/dpkg.log
+COPY --from=ceph-source /out/ /
+COPY --from=ganesha /out/ /
+COPY --from=tcmu-runner /out/ /
+COPY --from=ceph-iscsi /out/ /
+
+# Same as upstream: the container cannot talk to udev, so LVM must not wait for it.
+# (Ubuntu ships these lines commented out, so set them and verify the effective values.)
+RUN for k in activation/udev_rules activation/udev_sync devices/obtain_device_list_from_udev; do \
+      sed -i -E "s|^([[:space:]]*)#?[[:space:]]*${k#*/} = [01]|\1${k#*/} = 0|" /etc/lvm/lvm.conf; \
+      [ "$(lvmconfig --typeconfig full "$k")" = "${k#*/}=0" ]; done
+
+# Checks: Ceph packages exactly at CEPH_VERSION, source builds find all libraries, uid 167.
+RUN ldconfig \
+ && dpkg-query -W -f='${source:Package} ${Version}\n' > /tmp/v \
+ && ! awk -v w="${CEPH_VERSION}-1${UBUNTU_CODENAME}" '$1=="ceph" && $2!=w' /tmp/v | grep . \
+ && ldd /usr/bin/ganesha.nfsd /usr/bin/ganesha-rados-grace /usr/bin/tcmu-runner \
+        /usr/lib/ganesha/*.so /usr/lib/x86_64-linux-gnu/tcmu-runner/*.so > /tmp/ldd \
+ && ! grep 'not found' /tmp/ldd \
+ && [ "$(stat -c %u:%g /var/lib/ceph)" = 167:167 ] \
+ && rm /tmp/v /tmp/ldd
+
+# Same environment as the official image.
+ENV CEPH_IS_DEVEL="false" CEPH_REF="${CEPH_RELEASE}" CEPH_VERSION="${CEPH_RELEASE}" \
+    CEPH_OSD_FLAVOR="default" FROM_IMAGE="${UBUNTU_IMAGE}"

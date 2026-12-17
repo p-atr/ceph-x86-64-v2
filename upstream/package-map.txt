@@ -1,0 +1,86 @@
+# EL package name (as used upstream)  ->  Ubuntu package name(s), or "-" plus a reason.
+#
+# scripts/gen-packages.py reads the package lists out of the upstream build files
+# (upstream/ceph-Containerfile, upstream/cephcsi-Dockerfile) and translates every
+# name through this table. A name that is missing here fails the build: that is how
+# a package added upstream gets noticed.
+#
+# Format:   <el-name>   <ubuntu-name> [<ubuntu-name> ...]
+#           <el-name>   @<component> [<ubuntu-name> ...]   built from source in the Containerfile
+#                                                         stage <component>, plus apt runtime deps
+#           <el-name>   -   <reason it is not installed>
+
+# same name
+ca-certificates               ca-certificates
+ceph-common                   ceph-common
+ceph-exporter                 ceph-exporter
+ceph-grafana-dashboards       ceph-grafana-dashboards
+ceph-immutable-object-cache   ceph-immutable-object-cache
+ceph-mds                      ceph-mds
+ceph-mgr                      ceph-mgr
+ceph-mgr-cephadm              ceph-mgr-cephadm
+# python3-jmespath: the EL ceph-mgr-dashboard requires it (OAuth2/SSO role mapping in
+# dashboard/services/auth/oauth2.py); the Ubuntu package forgets the dependency.
+ceph-mgr-dashboard            ceph-mgr-dashboard python3-jmespath
+ceph-mgr-diskprediction-local ceph-mgr-diskprediction-local
+ceph-mgr-k8sevents            @ceph-source ceph-mgr-k8sevents python3-kubernetes
+ceph-mgr-modules-core         ceph-mgr-modules-core
+ceph-mgr-rook                 ceph-mgr-rook
+ceph-mon                      ceph-mon
+ceph-osd                      ceph-osd
+ceph-volume                   ceph-volume
+cephfs-mirror                 cephfs-mirror
+cephfs-top                    cephfs-top
+kmod                          kmod
+libcephfs-daemon              libcephfs-daemon
+libradosstriper1              libradosstriper1
+rbd-mirror                    rbd-mirror
+luarocks                      luarocks
+nvme-cli                      nvme-cli
+smartmontools                 smartmontools
+attr                          attr
+ceph-fuse                     ceph-fuse
+rbd-nbd                       rbd-nbd
+gdisk                         gdisk
+hostname                      hostname
+less                          less
+e2fsprogs                     e2fsprogs
+lvm2                          lvm2
+gcc                           gcc
+librados2                     librados2
+librbd1                       librbd1
+libcephfs2                    libcephfs2
+psmisc                        psmisc
+xfsprogs                      xfsprogs
+logrotate                     logrotate
+
+# renamed / split
+ceph-radosgw                  radosgw
+lua-devel                     liblua5.3-dev
+ceph-mgr-modules-standard     ceph-mgr-alerts ceph-mgr-influx ceph-mgr-insights ceph-mgr-iostat ceph-mgr-localpool ceph-mgr-mds-autoscaler ceph-mgr-mirroring ceph-mgr-nfs ceph-mgr-nvmeof ceph-mgr-osd-perf-query ceph-mgr-osd-support ceph-mgr-prometheus ceph-mgr-rgw ceph-mgr-smb ceph-mgr-snap-schedule ceph-mgr-stats ceph-mgr-telegraf ceph-mgr-selftest ceph-mgr-test-orchestrator
+python3-saml                  python3-onelogin-saml2
+python3-scikit-learn          python3-sklearn
+procps-ng                     procps
+sg3_utils                     sg3-utils
+systemd-udev                  udev
+nfs-utils                     nfs-common
+cryptsetup                    cryptsetup-bin
+
+# built from source / extra apt packages (not packaged by Ceph for Ubuntu)
+python3-ceph-smb-ctl          @ceph-source python3-grpcio
+dbus-daemon                   dbus-daemon
+nfs-ganesha                   @ganesha nfs-common psmisc
+nfs-ganesha-ceph              @ganesha
+nfs-ganesha-rados-grace       @ganesha
+nfs-ganesha-rados-urls        @ganesha
+nfs-ganesha-rgw               @ganesha
+rpcbind                       rpcbind
+sssd-client                   libnss-sss libpam-sss
+ceph-iscsi                    @ceph-iscsi python3-configshell-fb python3-cryptography python3-distro python3-flask python3-netifaces python3-openssl python3-requests
+tcmu-runner                   @tcmu-runner
+python3-rtslib                python3-rtslib-fb
+ceph-node-proxy               @ceph-source python3-ceph-common
+epel-release                  -   EL repository setup; not needed on Ubuntu
+jq                            jq
+dnf-plugins-core              -   upstream installs it only on EL<=9 to enable a Copr repo; v21 is EL10
+thrift                        -   EL runtime dependency of the Ceph libraries; apt resolves dependencies itself
