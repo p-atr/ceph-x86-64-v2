@@ -16,8 +16,8 @@ repo_ref=${refs[0]%:*}
 digest=$(cat "$dir/digest")
 
 case "$image" in
-  ceph)    title="Ceph $fixed";     latest=true ;;
-  cephcsi) title="Ceph-CSI $fixed"; latest=false ;;
+  ceph)    title="Ceph $fixed" ;;
+  cephcsi) title="Ceph-CSI $fixed" ;;
   *) echo "unknown image: $image" >&2; exit 2 ;;
 esac
 
@@ -55,8 +55,8 @@ sbom=$dir/$image-sbom.cdx.json
 cp "$dir/sbom.cdx.json" "$sbom"
 
 if gh release view "$fixed" >/dev/null 2>&1; then
-  gh release edit "$fixed" --title "$title" --notes-file "$notes" --latest="$latest"
+  gh release edit "$fixed" --title "$title" --notes-file "$notes" --latest=false
   gh release upload "$fixed" "$sbom" --clobber
 else
-  gh release create "$fixed" "$sbom" --verify-tag --title "$title" --notes-file "$notes" --latest="$latest"
+  gh release create "$fixed" "$sbom" --verify-tag --title "$title" --notes-file "$notes" --latest=false
 fi

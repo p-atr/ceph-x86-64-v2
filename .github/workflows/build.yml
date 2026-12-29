@@ -66,7 +66,7 @@ jobs:
       - name: test on emulated x86-64-v2 CPU
         run: scripts/test.sh "${{ matrix.image }}" "${{ steps.build.outputs.first }}"
 
-      # Proves the emulator really enforces the old CPU. Rarely changes: weekly run only.
+      # Proves the emulator enforces the old CPU. Rarely changes: weekly run only.
       - name: negative control (official v3 image must fail on the emulated CPU)
         if: matrix.image == 'ceph' && github.event_name == 'schedule'
         run: |
