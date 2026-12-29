@@ -46,6 +46,9 @@ The images are rebuilt every week with current Ubuntu updates, and each build ge
 tag. Pin a date tag in production. The `ceph.version` label of the cephcsi image names its
 Ceph client library version.
 
+The repository has git tags with the same names. Each date tag also has a
+[GitHub release](../../releases) with the image digest and the SBOM.
+
 ## Ceph image
 
 The image uses the same paths, the same LVM settings and the same `ceph` user (uid and gid 167)

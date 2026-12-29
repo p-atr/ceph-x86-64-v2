@@ -117,3 +117,45 @@ jobs:
         run: |
           cosign sign --yes "${{ steps.push.outputs.digest }}"
           cosign attest --yes --type cyclonedx --predicate sbom.cdx.json "${{ steps.push.outputs.digest }}"
+
+      - name: collect release information
+        if: env.PUBLISH == 'true'
+        run: |
+          # one subdirectory per image, so that the merged download has the same layout for one or two
+          dir="release/${{ matrix.image }}"
+          mkdir -p "$dir"
+          echo "${{ steps.build.outputs.tags }}" > "$dir/tags"
+          echo "${{ steps.push.outputs.digest }}" > "$dir/digest"
+          cp sbom.cdx.json "$dir/"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: env.PUBLISH == 'true'
+        with:
+          name: release-${{ matrix.image }}
+          path: release/
+
+  # Separate job, so that the image build never has write access to the repository.
+  release:
+    needs: image
+    # also runs when one of the two images failed: the other one is already published
+    if: ${{ !cancelled() && needs.image.result != 'skipped' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # push tags, create releases
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+
+      - name: tags and releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for image in ceph cephcsi; do
+            dir="$RUNNER_TEMP/release/$image"
+            if [ -d "$dir" ]; then scripts/release.sh "$image" "$dir"; fi
+          done
